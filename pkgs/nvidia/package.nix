@@ -1,5 +1,11 @@
-# NVIDIA open-драйвер 590.48.01 + патч совместимости с kernel 7.x
-# (of_get_named_gpio убран из <linux/of_gpio.h> в ядрах 7.x).
+# NVIDIA open-драйвер 620.73.04 — последняя стабильная версия в nixpkgs
+# (26.11 и 27.05), хэши взяты из их метаданных nvidia-x11.
+#
+# Для kernel 7.x (7.2/7.3) вся совместимость уже в upstream-исходниках
+# (of_get_named_gpio-compat, переименования drm_atomic_* в 7.2,
+# folio/devmem и пр.) — сторонние патчи больше не нужны.
+# В отличие от 590.x, driver 620.x не использует awk-хак для PAHOLE,
+# который ломался на gen-btf.sh из kernel 7.3.
 #
 # ВАЖНО: модуль ядра имеет смысл только для ТОГО ядра, под которое собран.
 # По умолчанию берётся linuxPackages репозитория (nixpkgs-unstable).
@@ -8,9 +14,6 @@
 #   pkgs.callPackage ./package.nix {
 #     kernelPackagesOverride = config.boot.kernelPackages;
 #   }
-#
-# См. также modules/nvidia/ — готовый NixOS-модуль, привязывающий драйвер
-# к boot.kernelPackages и включающий modesetting/powerManagement.
 { linuxPackages
 , kernelPackagesOverride ? null
 }:
@@ -23,11 +26,10 @@ let
       linuxPackages;
 in
 kernelPkgs.nvidiaPackages.mkDriver {
-  version = "590.48.01";
-  sha256_64bit = "sha256-ueL4BpN4FDHMh/TNKRCeEz3Oy1ClDWto1LO/LWlr1ok=";
-  sha256_aarch64 = "sha256-FOz7f6pW1NGM2f74kbP6LbNijxKj5ZtZ08bm0aC+/YA=";
-  openSha256 = "sha256-hECHfguzwduEfPo5pCDjWE/MjtRDhINVr4b1awFdP44=";
-  settingsSha256 = "sha256-NWsqUciPa4f1ZX6f0By3yScz3pqKJV1ei9GvOF8qIEE=";
-  persistencedSha256 = "sha256-wsNeuw7IaY6Qc/i/AzT/4N82lPjkwfrhxidKWUtcwW8=";
-  patchesOpen = [ ./nvidia-590-kernel72.patch ];
+  version = "620.73.04";
+  sha256_64bit = "sha256-tfLi1dqENbMlOTBAFbib9+si/grsjNaQW3puip+bjxs=";
+  sha256_aarch64 = "sha256-45QZFS3Hs9hN4tKRrfmripADVpZQqksB7pAEZaS+XkA=";
+  openSha256 = "sha256-+GPU2bXC/QWZTt0eH3dTvI0bMAta1GCdU2WFI4E4LWE=";
+  settingsSha256 = "sha256-Wrv0F7Eo9X/0Xv5DclI9aIe3FcRtbu9okQJuWBjL8es=";
+  persistencedSha256 = "sha256-QOndl1q7veD5aB6AfEe0/K2QHR8+ftLsei/aQrUCN3Q=";
 }
