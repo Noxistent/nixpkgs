@@ -4,7 +4,7 @@
   fetchFromGitHub,
 }:
 
-# llama.cpp v1.1.1 с CUDA-поддержкой, скомпилированный только для архитектуры
+# llama.cpp b13046 с CUDA-поддержкой, скомпилированный только для архитектуры
 # используемой видеокарты (RTX 4060 Laptop = sm_89).
 #
 # Почему версия зафиксирована здесь, а не берётся из nixpkgs:
@@ -13,8 +13,13 @@
 #   b12973+) в ней не загрузятся;
 # - home-конфиг потребляет этот форк с follows = stable (26.11), где база ещё
 #   старше — llama-cpp 1.0.0.
-# Пин на v1.1.1 (b12977, qwen4exp есть) делает результат одинаковым при любой
-# базе. Когда выйдут 1.1.2+ — обнови version, src.hash и npmDepsHash.
+# Пин на tег делает результат одинаковым при любой базе.
+# b13046 (пререлиз 2026-12-07) добавляет архитектуру mellum (Mellum2.1
+# 12B-A2.5B от JetBrains) + свежие фиксы; qwen4exp на месте.
+# Обновление: обнови tag; для src.hash хвостовой build с lib.fakeHash —
+# fetchFromGitHub хеширует РАСПАКОВАННОЕ СОДЕРЖИМОЕ (recursiveHash), а не
+# tarball, поэтому хеш из ошибки ("got: ...") и есть правильный. npmDepsHash
+# менять, если изменился ui/apps/chat/package-lock.json.
 #
 # Дефолтная nixpkgs-сборка строит ядра сразу для всех 10 архитектур
 # (sm_75 ... sm_121a) — компиляция занимает 3+ часа. Здесь
@@ -31,20 +36,21 @@
     };
   };
 }).overrideAttrs (old: {
-  version = "1.1.1";
+  version = "b13046";
   src = fetchFromGitHub {
     owner = "ggml-org";
     repo = "llama.cpp";
-    tag = "v1.1.1";
-    hash = "sha256-TbaztJwADE4M3BsdAQ/tz44UuzHWDRU6uWZWInzjgLw=";
+    tag = "b13046";
+    hash = "sha256-WPPW+4lF7RfmoKMOJi9l3/VHCU9kp3K0tfb2GmDGK0w=";
   };
 
   # В v1.1.1 веб-UI переехал из tools/ui в ui/apps/chat.
   # Нужно, когда базовый nixpkgs старше (26.11 / unstable — tools/ui).
+  # lock-файл UI не менялся с v1.1.1 — npmDepsHash тот же.
   npmRoot = "ui/apps/chat";
   npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
 
-  # Исходники v1.1.1 подключают <nvml.h> (ggml/src/ggml-cuda/ggml-cuda.cu),
+  # Исходники b13046 по-прежнему подключают <nvml.h> (ggml/src/ggml-cuda/ggml-cuda.cu),
   # а в старом базовом nixpkgs этого заголовка в buildInputs нет
   # (в master его добавили вместе с 1.1.1) — добавляем вручную.
   buildInputs = (old.buildInputs or [ ]) ++ [ cudaPackages.cuda_nvml_dev ];
