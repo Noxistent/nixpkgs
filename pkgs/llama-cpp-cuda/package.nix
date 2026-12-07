@@ -23,7 +23,14 @@
 # Если поменяешь GPU — обнови cmakeCudaArchitecturesString:
 #   sm_75 = RTX 20 / T4,   sm_80 = A100,          sm_86 = RTX 30,
 #   sm_89 = RTX 4060–4090, sm_90 = H100,          sm_120 = RTX 50.
-llama-cpp.override {
+(llama-cpp.override {
+  cudaSupport = true;
+  cudaPackages = cudaPackages // {
+    flags = cudaPackages.flags // {
+      cmakeCudaArchitecturesString = "89";
+    };
+  };
+}).overrideAttrs (old: {
   version = "1.1.1";
   src = fetchFromGitHub {
     owner = "ggml-org";
@@ -36,11 +43,4 @@ llama-cpp.override {
   # Нужно, когда базовый nixpkgs старше (26.11 / unstable — tools/ui).
   npmRoot = "ui/apps/chat";
   npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
-
-  cudaSupport = true;
-  cudaPackages = cudaPackages // {
-    flags = cudaPackages.flags // {
-      cmakeCudaArchitecturesString = "89";
-    };
-  };
-}
+})
