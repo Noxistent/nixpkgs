@@ -43,4 +43,9 @@
   # Нужно, когда базовый nixpkgs старше (26.11 / unstable — tools/ui).
   npmRoot = "ui/apps/chat";
   npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
+
+  # Исходники v1.1.1 подключают <nvml.h> (ggml/src/ggml-cuda/ggml-cuda.cu),
+  # а в старом базовом nixpkgs этого заголовка в buildInputs нет
+  # (в master его добавили вместе с 1.1.1) — добавляем вручную.
+  buildInputs = (old.buildInputs or [ ]) ++ [ cudaPackages.cuda_nvml_dev ];
 })
