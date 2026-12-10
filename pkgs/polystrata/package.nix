@@ -59,6 +59,10 @@ let
   commonEnv = ''
     export LD_LIBRARY_PATH="/run/opengl-driver/lib:${cudaLibs}:${runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export STRATA_COMPONENTS_DIR="''${STRATA_COMPONENTS_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/components}"
+    # Where setup.py (normal mode) writes run configs: ROOT of the writable tree.
+    # The CLI (launch/models/doctor) looks for configs in STRATA_INSTALL_DIR —
+    # it must be the same folder, otherwise the installed model won't be visible.
+    export STRATA_INSTALL_DIR="''${STRATA_INSTALL_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/app/terminal}"
     export STRATA_DATA_DIR="''${STRATA_DATA_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata}"
     export PYTHONNOUSERSITE=1
     # NixOS: у Python (в т.ч. uv-managed) нет зашитого пути CA-корней —
