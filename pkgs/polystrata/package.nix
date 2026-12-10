@@ -1,7 +1,6 @@
 {
   lib,
   python3,
-  makeWrapper,
   fetchFromGitHub,
   stdenv,
   zlib,
@@ -10,15 +9,15 @@
   libglvnd,
   glib,
   cudaPackages_13_0,
+  uv,
 }:
 
 let
   version = "0.2.20-poly.12";
 
-  # Python-окружение: ядро из terminal/requirements.txt (numpy, jinja2, regex, pyyaml,
-  # tqdm, requests, pillow, psutil), терминальный монитор/дашборды (rich, textual),
-  # structured-ответы API (jsonschema) и TLS (certifi, truststore). Транзитивные
-  # зависимости (markupsafe, urllib3, attrs, ...) nix подтянет сам.
+  # Python-окружение для чата и CLI (polystrata/polystrata-cli): ядро из
+  # terminal/requirements.txt + монитор (rich, textual) + structured API
+  # (jsonschema) + TLS (certifi, truststore). Транзитивные nix подтянет сам.
   pythonEnv = python3.withPackages (ps: with ps; [
     numpy
     jinja2
@@ -36,16 +35,15 @@ let
   ]);
 
   # Готовый движок strata-poly собран под CUDA 13: ldd релиза показывает ровно две
-  # недостающие библиотеки — libcublas.so.13 и libcudart.so.13 (в обычном установе
-  # их кладёт pip в .venv; здесь — из nixpkgs). libcuda.so.1 — из драйвера,
-  # libstdc++.so.6 — из runtimeLibs ниже.
+  # недостающие библиотеки — libcublas.so.13 и libcudart.so.13. В обычном установе
+  # их кладёт pip в .venv; здесь — из nixpkgs, как запасной путь (venv с колёсами
+  # setup.py ставит сам и они приоритетнее). libcuda.so.1 — из драйвера.
   cudaLibs = lib.makeLibraryPath [
     cudaPackages_13_0.libcublas
     cudaPackages_13_0.cuda_cudart
   ];
 
-  # Runtime-libs для предсобранных CUDA-движков (как в пакете strata): libstdc++,
-  # zlib и прочие; libcuda.so.1 приходит из /run/opengl-driver/lib.
+  # Runtime-libs: libstdc++ (движку нужно >= GCC 12), zlib и прочие.
   runtimeLibs = lib.makeLibraryPath [
     stdenv.cc.cc.lib
     zlib
@@ -55,20 +53,18 @@ let
     glib
   ];
 
-  # Обёртка CLI: окружение и библиотеки одинаковые для всех трёх точек входа.
-  # Директории — в XDG (~/.local/share/polystrata), тот же механизм, что у strata:
-  #   STRATA_COMPONENTS_DIR — сюда ставится движок (строчный конфиг ссылается на него как component:...),
-  #   STRATA_INSTALL_DIR    — сюда setup пишет run-конфиги и логи,
-  #   STRATA_DATA_DIR       — данные/discovery.
-  mkWrapper = name: script: ''
-    makeWrapper ${pythonEnv}/bin/python $out/bin/${name} \
-      --add-flags "$out/share/polystrata/terminal/${script}" \
-      --run "cd $out/share/polystrata/terminal" \
-      --run 'export STRATA_COMPONENTS_DIR="''${STRATA_COMPONENTS_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/components}"' \
-      --run 'export STRATA_INSTALL_DIR="''${STRATA_INSTALL_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/install}"' \
-      --run 'export STRATA_DATA_DIR="''${STRATA_DATA_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata}"' \
-      --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${cudaLibs}:${runtimeLibs}" \
-      --set PYTHONNOUSERSITE "1"
+  # Общая обстановка для всех трёх точек входа. Встраивается в каждую обёртку
+  # напрямую (nix-интерполяцией): CUDA-библиотеки движка, драйвер, XDG-каталоги
+  # (компоненты-движки, данные/discovery).
+  commonEnv = ''
+    export LD_LIBRARY_PATH="/run/opengl-driver/lib:${cudaLibs}:${runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export STRATA_COMPONENTS_DIR="''${STRATA_COMPONENTS_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/components}"
+    export STRATA_DATA_DIR="''${STRATA_DATA_DIR:-''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata}"
+    export PYTHONNOUSERSITE=1
+    # NixOS: у Python (в т.ч. uv-managed) нет зашитого пути CA-корней —
+    # urllib/certifi иначе падают с CERTIFICATE_VERIFY_FAILED.
+    if [ -f /etc/ssl/certs/ca-certificates.crt ]; then export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt; fi
+    if [ -d /etc/ssl/certs ]; then export SSL_CERT_DIR=/etc/ssl/certs; fi
   '';
 in
 stdenv.mkDerivation {
@@ -82,8 +78,6 @@ stdenv.mkDerivation {
     hash = "sha256-z+orfpfV8rhAaoS8mf6bCw3BXh4gMnIUd6FDa3VN8hY=";
   };
 
-  nativeBuildInputs = [ makeWrapper ];
-
   dontBuild = true;
   dontConfigure = true;
 
@@ -91,34 +85,95 @@ stdenv.mkDerivation {
     runHook preInstall
 
     app=$out/share/polystrata
-    mkdir -p $app $out/bin
+    mkdir -p $app $out/bin $out/libexec
 
-    # Терминал (Python): polystrata.py (чат/--list-models/benchmark), strata.py
-    # (serve/doctor/components/models), setup.py (установщик), serve/ (API-сервер),
-    # strata_cli/ и strata_control/ (CLI и рантайм-контроль), tools/ (чат и утилиты).
+    # Терминал (Python) и полное дерево engine/: setup.py считает source_hash()
+    # по файлам движка (CMakeLists.txt, cmake, src, include, third_party/ggml,
+    # third_party/strata-ggml, tools/vision, third_party/stb) и по отпечатку
+    # находит готовый strata-poly на GitHub Releases — компиляция не нужна.
     cp -a terminal $app/terminal
-
-    # Полное дерево engine/: setup.py считает source_hash() по файлам движка
-    # (CMakeLists.txt, cmake, src, include, third_party/ggml, third_party/strata-ggml,
-    # tools/vision, third_party/stb) и по этому отпечатку находит готовый strata-poly
-    # на GitHub Releases (asset strata-poly-linux-x64-cuda13-<hash>.tar.gz).
-    # Без настоящих исходников хеш не совпадёт с релизом и setup полезет компилировать.
     cp -a engine $app/engine
-
     cp -a docs README.md LICENSE $app/ 2>/dev/null || true
 
-    # Вычистить артефакты, которые не должны попасть в store
     find $app -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
     find $app -name '*.pyc' -delete 2>/dev/null || true
     rm -rf $app/terminal/.venv
 
-    # Три точки входа:
-    #   polystrata       — чат с установленной моделью, --list-models, benchmark;
-    #   polystrata-setup — установщик (движок + модель, интерактив или --check/--yes);
-    #   polystrata-cli   — strata.py: serve/doctor/components/models/runtime/bench.
-    ${mkWrapper "polystrata" "polystrata.py"}
-    ${mkWrapper "polystrata-setup" "setup.py"}
-    ${mkWrapper "polystrata-cli" "strata.py"}
+    # poly-bootstrap: синхронизирует store-дерево в writable ~/.local/share/polystrata/app.
+    # Нужно потому, что setup.py пишет рядом с собой (engine-poly/, run-конфиги,
+    # .venv), а ROOT у него = Path(__file__).resolve().parent — то есть реальный
+    # путь, не симлинк. Поэтому три входных скрипта копируются реально, остальное
+    # — симлинки (чтение через них работает, __pycache__ просто не пишется).
+    # Печать: путь к writable terminal/.
+    # Тело и терминатор heredoc — в колонке 0: nix не деиндентит строку (общий
+    # отступ 0), shell найдёт свой терминатор.
+cat > $out/libexec/poly-bootstrap <<'BOOTSTRAP'
+#!/bin/sh
+set -e
+store="$1"
+app="''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/app"
+mkdir -p "$app/terminal" "$app/engine"
+for e in "$store/terminal/"*; do
+  b="''${e##*/}"
+  case "$b" in
+    setup.py|polystrata.py|strata.py) cp -f "$e" "$app/terminal/$b" ;;
+    *) ln -sfn "$e" "$app/terminal/$b" ;;
+  esac
+done
+for e in "$store/engine/"*; do ln -sfn "$e" "$app/engine/''${e##*/}"; done
+printf '%s\n' "$app/terminal"
+BOOTSTRAP
+    chmod +x $out/libexec/poly-bootstrap
+
+    # Три точки входа. Heredoc'ы quoted ('WRAP'): сборочный shell ничего не
+    # раскрывает, а значение commonEnv подставляется nix-интерполяцией заранее.
+    # Плейсхолдеры __OUT__/__PYTHON__/__UV__ заменяет sed в конце.
+    #
+    # polystrata — чат с установленной моделью, --list-models, benchmark.
+    cat > $out/bin/polystrata <<'WRAP'
+#!/bin/sh
+set -e
+term="$(__OUT__/libexec/poly-bootstrap __OUT__/share/polystrata)"
+cd "$term" || exit 1
+${commonEnv}
+exec __PYTHON__ "$term/polystrata.py" "$@"
+WRAP
+
+    # polystrata-cli — strata.py: serve/doctor/components/models/runtime/bench.
+    cat > $out/bin/polystrata-cli <<'WRAP'
+#!/bin/sh
+set -e
+term="$(__OUT__/libexec/poly-bootstrap __OUT__/share/polystrata)"
+cd "$term" || exit 1
+${commonEnv}
+exec __PYTHON__ "$term/strata.py" "$@"
+WRAP
+
+    # polystrata-setup — полный установщик (движок + модель + запуск).
+    # Официальный nix-путь из docs/SOURCE_INSTALL.md: venv через uv
+    # (uv venv --managed-python --seed --python 3.12), затем setup.py в нём.
+    # Все записи (engine-poly/, run-конфиги, .venv, PolyStrata-data) уходят
+    # в writable-дерево, не в store.
+    cat > $out/bin/polystrata-setup <<'WRAP'
+#!/bin/sh
+set -e
+term="$(__OUT__/libexec/poly-bootstrap __OUT__/share/polystrata)"
+cd "$term" || exit 1
+venv="$term/.venv"
+if [ ! -x "$venv/bin/python" ]; then
+  echo "Создаю Python-окружение .venv (первый раз: uv скачает CPython 3.12)..."
+  __UV__ venv --managed-python --seed --python 3.12 "$venv" || { echo "Не удалось создать .venv"; exit 1; }
+fi
+${commonEnv}
+exec "$venv/bin/python" "$term/setup.py" "$@"
+WRAP
+
+    chmod +x $out/bin/polystrata $out/bin/polystrata-cli $out/bin/polystrata-setup
+
+    # Подставить реальные пути в обёртки (__OUT__/__PYTHON__/__UV__).
+    for f in $out/bin/polystrata $out/bin/polystrata-cli $out/bin/polystrata-setup; do
+      sed -i "s|__OUT__|$out|g; s|__PYTHON__|${pythonEnv}/bin/python|g; s|__UV__|${lib.getExe uv}|g" "$f"
+    done
 
     runHook postInstall
   '';
