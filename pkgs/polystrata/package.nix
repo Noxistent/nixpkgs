@@ -185,10 +185,13 @@ PYEOF
     rm -rf $app/terminal/.venv
 
     # poly-bootstrap: синхронизирует store-дерево в writable ~/.local/share/polystrata/app.
-    # Нужно потому, что setup.py пишет рядом с собой (engine-poly/, run-конфиги,
-    # .venv), а ROOT у него = Path(__file__).resolve().parent — то есть реальный
-    # путь, не симлинк. Поэтому три входных скрипта копируются реально, остальное
-    # — симлинки (чтение через них работает, __pycache__ просто не пишется).
+    # Нужно потому, что setup.py и strata_mcp.py пишут/резолвят рядом с собой
+    # (engine-poly/, run-конфиги, .venv), а ROOT у них = Path(__file__).resolve()
+    # — симлинк уходит в read-only store (баг Gemma-4: mkdir engine-poly в /nix/store).
+    # Поэтому terminal/ копируется РЕАЛЬНЫМИ файлами (26 МБ, один раз на версию
+    # пакета — метка .polystrata-store); данные пользователя (.venv, engine-poly/,
+    # strata-*.json, run-*.sh) в store отсутствуют и сохраняются. engine/ остаётся
+    # симлинками (только чтение — source_hash() находит по нему готовый strata-poly).
     # Печать: путь к writable terminal/.
     # Тело и терминатор heredoc — в колонке 0: nix не деиндентит строку (общий
     # отступ 0), shell найдёт свой терминатор.
@@ -198,13 +201,20 @@ set -e
 store="$1"
 app="''${XDG_DATA_HOME:-$HOME/.local/share}/polystrata/app"
 mkdir -p "$app/terminal" "$app/engine"
-for e in "$store/terminal/"*; do
-  b="''${e##*/}"
-  case "$b" in
-    setup.py|polystrata.py|strata.py) cp -f "$e" "$app/terminal/$b" ;;
-    *) ln -sfn "$e" "$app/terminal/$b" ;;
-  esac
-done
+stamp="$app/terminal/.polystrata-store"
+if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$store" ]; then
+  # Миграция со старой раскладки (симлинки + read-only копии скриптов):
+  # снимаем симлинки и файлы, которые cp не перезапишет (444). Каталог
+  # пользователя (engine-poly/, .venv, run-конфиги) в store отсутствует —
+  # сохраняется как есть.
+  for e in "$store/terminal/"*; do
+    d="$app/terminal/''${e##*/}"
+    if [ -L "$d" ] || [ -f "$d" ]; then rm -f "$d"; fi
+  done
+  cp -a "$store/terminal/." "$app/terminal/"
+  chmod -R u+w "$app/terminal"
+  printf '%s\n' "$store" > "$stamp"
+fi
 for e in "$store/engine/"*; do ln -sfn "$e" "$app/engine/''${e##*/}"; done
 printf '%s\n' "$app/terminal"
 BOOTSTRAP
