@@ -85,6 +85,9 @@ stdenv.mkDerivation {
   dontBuild = true;
   dontConfigure = true;
 
+  # python3 — для патч-скрипта installPhase
+  nativeBuildInputs = [ python3 ];
+
   installPhase = ''
     runHook preInstall
 
@@ -98,6 +101,84 @@ stdenv.mkDerivation {
     cp -a terminal $app/terminal
     cp -a engine $app/engine
     cp -a docs README.md LICENSE $app/ 2>/dev/null || true
+
+    # Апстрим-баг poly.12 (в main на 11.12.2026 не исправлен): каталог launch не
+    # включает QWEN4_FAMILIES — setup ставит qwen4, а polystrata-cli launch его
+    # не видит. Патч добавляет qwen4 в каталог: слияние семейств (catalog.py),
+    # таблицы own-path (strata_mcp.py: own_families/own_size_names/sizes_of/sizes)
+    # и строку размера модели (own_size — у qwen4 размеры уже с download_gb/ram_gb).
+    # Ассерты: если апстрим поменяет строку — сборка упадёт, а не сломается молча.
+    python3 - "$app" <<'PYEOF'
+import pathlib, sys
+
+app = pathlib.Path(sys.argv[1])
+
+def patch(rel, pairs):
+    p = app / rel
+    s = p.read_text(encoding="utf-8")
+    for old, new in pairs:
+        n = s.count(old)
+        assert n == 1, rel + ": expected 1 occurrence, got " + str(n) + ": " + repr(old[:70])
+        s = s.replace(old, new)
+    p.write_text(s, encoding="utf-8")
+
+Q4_OF  = ' or (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family)'
+Q4_OF2 = ' or (getattr(s, "QWEN4_FAMILIES", None) or {}).get(family)'
+
+patch("terminal/strata_cli/launch/catalog.py", [
+    ('for tbl in ("OWN_PATH_FAMILIES", "HY4_FAMILIES"):',
+     'for tbl in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "QWEN4_FAMILIES"):'),
+])
+
+qwen4_families_entry = (
+    '        for f, d in (getattr(s, "QWEN4_FAMILIES", None) or {}).items():'
+    '   # nixpkgs: Qwen4-35B-A3B в каталоге launch\n'
+    '            out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"],'
+    ' "license": d.get("license"),\n'
+    '                      "vision": bool(d.get("vision", True)), "own_path": True}\n'
+)
+
+qwen4_own_size = (
+    '        q4 = (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family) if not d else None\n'
+    '        if q4 is not None:                             # nixpkgs: Qwen4-35B-A3B (strata-poly)\n'
+    '            m = q4.get("models", {}).get(model)\n'
+    '            if m is None:\n'
+    '                return None\n'
+    '            return {"about": m.get("about", ""), "download_gb": m.get("download_gb"),'
+    ' "ram_gb": m.get("ram_gb"),\n'
+    '                    "arena_gb": m.get("arena_gb"), "vision": bool(q4.get("vision", True)),\n'
+    '                    "engine": OWN_PATH_ENGINE, "families": (family,), "context_fit": None,\n'
+    '                    "ple_gb": m.get("ple_gb"), "dense_gb": m.get("dense_gb"),'
+    ' "vram_beside_gb": m.get("vram_beside_gb")}\n'
+)
+
+hy4_anchor = '        if self.hy4_visible():                          # Tencent Hy4-Flash (setup.py HY4_FAMILIES): its own engine program; listed once there is a source or the files are here'
+own_size_anchor = (
+    '        if not d and family in (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}):\n'
+    '            return self.hy4_size(family, model)\n'
+)
+
+patch("terminal/tools/strata_mcp.py", [
+    # own_size_names: имена размеров own-path семейств
+    ('for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES"):',
+     'for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "QWEN4_FAMILIES"):'),
+    # sizes_of: размеры семейства
+    ('        own = (getattr(self.setup_module(), "OWN_PATH_FAMILIES", None) or {}).get(family) or (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}).get(family)\n',
+     '        own = (getattr(self.setup_module(), "OWN_PATH_FAMILIES", None) or {}).get(family) or (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}).get(family)' + Q4_OF + '\n'),
+    # sizes: таблица размеров own-path семейства
+    ('            fam = (getattr(s, "OWN_PATH_FAMILIES", None) or {}).get(family) or (getattr(s, "HY4_FAMILIES", None) or {}).get(family)\n',
+     '            fam = (getattr(s, "OWN_PATH_FAMILIES", None) or {}).get(family) or (getattr(s, "HY4_FAMILIES", None) or {}).get(family)' + Q4_OF2 + '\n'),
+    # own_families: запись семейства qwen4 в таблицу
+    (hy4_anchor, qwen4_families_entry + hy4_anchor),
+    # own_size: строка размера qwen4
+    (own_size_anchor, own_size_anchor + qwen4_own_size),
+])
+
+import py_compile
+for rel in ("terminal/strata_cli/launch/catalog.py", "terminal/tools/strata_mcp.py"):
+    py_compile.compile(str(app / rel), doraise=True)
+print("patch ok")
+PYEOF
 
     find $app -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
     find $app -name '*.pyc' -delete 2>/dev/null || true
