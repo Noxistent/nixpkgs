@@ -79,6 +79,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
     install -Dm444 ${desktopItem}/share/applications/rustidian.desktop \
       $out/share/applications/rustidian.desktop
+
+    # Демо-vault для первого запуска: vaults.rs ищет его как
+    # <exe>/../share/rustidian/demo-vault и копирует в app data.
+    mkdir -p $out/share/rustidian
+    cp -r demo-vault $out/share/rustidian/
   '';
 
   meta = with lib; {
