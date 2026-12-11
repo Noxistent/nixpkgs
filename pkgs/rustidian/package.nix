@@ -23,6 +23,7 @@
 , libxrandr
 , libxi
 , libglvnd
+, libxkbcommon
 }:
 
 let
@@ -65,6 +66,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
     libxrandr
     libxi
     libglvnd    # OpenGL для glow-рендера
+    libxkbcommon # xkbcommon-dl грузит libxkbcommon(.so и -x11.so) через dlopen в рантайме:
+                # без неё wayland-бэкенд паникует XKBNotFound, x11-бэкенд — "Library could not be loaded"
   ];
 
   # Системные библиотеки подтягиваем в рантайме обёрткой (rustc сам rpath не пишет).
