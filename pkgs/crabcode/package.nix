@@ -29,6 +29,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pname = "crabcode";
   version = "0.0.14";
 
+  # Локальный патч: обход дерева автокомплита раньше прорезал только .git,
+  # а watcher.ignore лишь скрывал результат обхода — запуск из $HOME индексировал
+  # весь дом (кэши, node_modules, nix-symlinks) и ел ~100% CPU.
+  # Патч прорезает тяжёлые директории и симлинки прямо в обходе (как в opencode).
+  patches = [ ./fix-home-indexing.patch ];
+
   src = fetchFromGitHub {
     owner = "Blankeos";
     repo = "crabcode";

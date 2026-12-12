@@ -1,0 +1,77 @@
+--- a/src/autocomplete/file.rs
++++ b/src/autocomplete/file.rs
+@@ -12,6 +12,14 @@
+ use std::time::{Duration, Instant};
+ 
+ const MAX_SUGGESTIONS: usize = 80;
++// Directories never descended into while indexing: tool caches, dependency
++// trees and build outputs. Without pruning, launching the agent from $HOME
++// walks the whole home directory (tens of GB of caches) on every refresh.
++const PRUNED_DIR_NAMES: &[&str] = &[
++    ".cache", ".local", ".npm", ".nvm", ".cargo", ".rustup", ".gradle", ".m2",
++    ".dotnet", ".bun", ".pnpm-store", "node_modules", "target", "dist", "build",
++    "__pycache__", ".venv", "venv", ".tox", ".next", "result",
++];
+ const EVENT_DEBOUNCE: Duration = Duration::from_millis(100);
+ // Wake rarely when idle; notify events still force an immediate refresh via refresh_tx.
+ const INDEXER_POLL_INTERVAL: Duration = Duration::from_secs(30);
+@@ -305,15 +313,56 @@
+ }
+ 
+ fn collect_entries(root: &Path, ignored_paths: &[String]) -> Vec<FileEntry> {
++    let root_input = root.to_path_buf();
++    let root_abs = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
++    let ignored: Vec<String> = ignored_paths
++        .iter()
++        .map(|pattern| pattern.trim_end_matches('/').to_string())
++        .filter(|pattern| !pattern.is_empty())
++        .collect();
++
+     let mut builder = WalkBuilder::new(root);
+     builder
+         .hidden(false)
+         .follow_links(true)
+         .require_git(true)
+-        .filter_entry(|entry| entry.file_name() != ".git");
++        .filter_entry({
++            let root_input = root_input.clone();
++            let root_abs = root_abs.clone();
++            let ignored = ignored.clone();
++            move |entry| {
++                let path = entry.path();
++                if path == root_input || path == root_abs || path == Path::new(".") {
++                    return true;
++                }
++                let name = path
++                    .file_name()
++                    .map(|name| name.to_string_lossy().into_owned())
++                    .unwrap_or_default();
++                // Never descend into VCS metadata, tool/build caches and
++                // dependency trees: a full walk over $HOME takes seconds and
++                // every filesystem event (including the agent's own state DB)
++                // would trigger one. `watcher.ignore` adds project-specific
++                // paths on top of these defaults.
++                if name == ".git" || PRUNED_DIR_NAMES.contains(&name.as_str()) {
++                    return false;
++                }
++                // Symlinks (e.g. nix `result` outputs) must not be followed
++                // into unrelated trees or walked in a loop.
++                if entry.file_type().is_some_and(|ft| ft.is_symlink()) {
++                    return false;
++                }
++                let rel = path
++                    .strip_prefix(&root_input)
++                    .or_else(|_| path.strip_prefix(&root_abs))
++                    .unwrap_or(path);
++                let display = rel.to_string_lossy().replace('\\', "/");
++                ignored.iter().all(|pattern| {
++                    display != *pattern && !display.starts_with(&format!("{pattern}/"))
++                })
++            }
++        });
+ 
+-    let root_input = root.to_path_buf();
+-    let root_abs = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+     let mut entries = builder
+         .build()
+         .filter_map(Result::ok)
