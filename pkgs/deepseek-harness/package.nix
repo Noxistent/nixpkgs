@@ -4,6 +4,7 @@
   bubblewrap,
   copyDesktopItems,
   curl,
+  electron,
   fetchFromGitHub,
   fetchPnpmDeps,
   makeBinaryWrapper,
@@ -29,6 +30,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   strictDeps = true;
   __structuredAttrs = true;
+  # Optional deps in pnpm store leave dangling platform-specific symlinks.
+  dontCheckForBrokenSymlinks = true;
 
   src = fetchFromGitHub {
     owner = "deepseek-ai";
@@ -109,10 +112,70 @@ stdenv.mkDerivation (finalAttrs: {
       done
     done
 
+    # Drop dangling top-level symlinks left by missing optional packages.
+    find "$out/libexec/dsh/node_modules" -mindepth 2 -type l ! -exec test -e {} \; -delete
+
     # --expose-internals is required by the HMR service and the loader's internal module loader
     makeBinaryWrapper ${nodejs_24}/bin/node $out/bin/dsh \
       --prefix PATH : ${runtimePath} \
       --add-flags "--expose-internals $out/libexec/dsh/apps/cli/lib/bin.js"
+
+    # Desktop (Electron): minimal "development project" expected by unpackaged desktop main.
+    project=$out/libexec/dsh-desktop-project
+    mkdir -p "$project/node_modules/@deepseek-ai"
+    ln -sfn "$out/libexec/dsh/node_modules/.pnpm/node_modules/"* "$project/node_modules/" 2>/dev/null || true
+    mkdir -p "$project/node_modules/@deepseek-ai"
+    for scope in "$out/libexec/dsh/node_modules/.pnpm/node_modules/"@*/; do
+      [ -d "$scope" ] || continue
+      sname=$(basename "$scope")
+      mkdir -p "$project/node_modules/$sname"
+      for pkg in "$scope"*; do
+        ln -sfn "$pkg" "$project/node_modules/$sname/$(basename "$pkg")"
+      done
+    done
+    ln -sfn "$out/libexec/dsh/apps/cli" "$project/node_modules/@deepseek-ai/dsh"
+    ln -sfn "$out/libexec/dsh/apps/desktop-host" "$project/node_modules/@deepseek-ai/dsh-desktop-host"
+    cat > "$project/desktop-runtime.json" <<JSON
+    {
+      "schemaVersion": 1,
+      "release": {
+        "schemaVersion": 1,
+        "version": "${finalAttrs.version}",
+        "hostProtocolVersion": 5,
+        "nodeVersion": "${nodejs_24.version}",
+        "pnpmVersion": "${pnpm_11.version}"
+      },
+      "platform": "linux",
+      "arch": "${stdenv.hostPlatform.node.arch}",
+      "sharedPackages": [
+        {"name":"@deepseek-ai/dsh","version":"${finalAttrs.version}","path":"node_modules/@deepseek-ai/dsh"},
+        {"name":"@deepseek-ai/dsh-desktop-host","version":"${finalAttrs.version}","path":"node_modules/@deepseek-ai/dsh-desktop-host"}
+      ],
+      "files": []
+    }
+    JSON
+
+    # Minimal primary runtime dir (pnpm present).
+    runtime=$out/libexec/dsh-desktop-runtime
+    mkdir -p "$runtime/dependencies/pnpm/bin"
+    ln -sfn "${pnpm_11}/libexec/pnpm/bin/pnpm.mjs" "$runtime/dependencies/pnpm/bin/pnpm.mjs"
+    ln -sfn "${pnpm_11}/libexec/pnpm/bin/pnpm.cjs" "$runtime/dependencies/pnpm/bin/pnpm.cjs" 2>/dev/null || true
+
+    # dev-mode host expects a node-bin launcher next to desktop app
+    mkdir -p "$out/libexec/dsh/apps/desktop/scripts/node-bin"
+    printf '#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec %s --expose-internals "$@"\n' "${nodejs_24}/bin/node" > "$out/libexec/dsh/apps/desktop/scripts/node-bin/node"
+    chmod +x "$out/libexec/dsh/apps/desktop/scripts/node-bin/node"
+
+    makeBinaryWrapper ${electron}/bin/electron $out/bin/dsh-desktop \
+      --prefix PATH : ${runtimePath} \
+      --set-default DSH_DESKTOP_OPEN_DEVTOOLS 0 \
+      --set DSH_DESKTOP_PRIMARY_RUNTIME_DIR "$runtime" \
+      --set DSH_DESKTOP_DSH_DIR "$project" \
+      --set DSH_DESKTOP_PNPM_ENTRY "${pnpm_11}/libexec/pnpm/bin/pnpm.mjs" \
+      --add-flags "$out/libexec/dsh/apps/desktop"
+
+    # Optional platform-specific packages leave dangling symlinks.
+    while IFS= read -r -d "" l; do [ -e "$l" ] || rm -f "$l"; done < <(find "$out/libexec/dsh/node_modules" "$project/node_modules" -type l -print0)
 
     runHook postInstall
   '';
@@ -121,8 +184,8 @@ stdenv.mkDerivation (finalAttrs: {
     (makeDesktopItem {
       name = "deepseek-harness";
       desktopName = "DeepSeek Harness";
-      comment = "AI agent harness (web UI)";
-      exec = "dsh web";
+      comment = "AI agent harness (desktop)";
+      exec = "dsh-desktop %U";
       icon = "utilities-terminal";
       categories = [
         "Development"
@@ -133,6 +196,10 @@ stdenv.mkDerivation (finalAttrs: {
   ];
 
   doInstallCheck = true;
+  preFixup = ''
+    while IFS= read -r -d "" l; do [ -e "$l" ] || rm -f "$l"; done < <(find "$out/libexec/dsh/node_modules" -type l -print0)
+  '';
+
   installCheckPhase = ''
     export HOME=$TMPDIR
     $out/bin/dsh --version
